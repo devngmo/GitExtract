@@ -1,0 +1,110 @@
+{
+  "name": "git-extract",
+  "displayName": "Git Extract",
+  "description": "Browse recent commits in the sidebar and export changed files to a folder, preserving relative paths",
+  "version": "0.1.0",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": ["Other"],
+  "activationEvents": [
+    "onView:copyChangedFiles.commits"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "copyChangedFiles",
+          "title": "Copy Changed Files",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "copyChangedFiles": [
+        {
+          "id": "copyChangedFiles.commits",
+          "name": "Recent Commits"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "copyChangedFiles.refresh",
+        "title": "Refresh",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "copyChangedFiles.exportSelection",
+        "title": "Export Selected",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "copyChangedFiles.exportCommit",
+        "title": "Export Files Changed in This Commit",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "copyChangedFiles.selectForRange",
+        "title": "Select as Range Endpoint",
+        "icon": "$(pin)"
+      },
+      {
+        "command": "copyChangedFiles.clearSelection",
+        "title": "Clear Range Selection",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "copyChangedFiles.copyFromCommitRange",
+        "title": "Copy Changed Files: Copy Files from Commit Range (prompt)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "copyChangedFiles.exportSelection",
+          "when": "view == copyChangedFiles.commits",
+          "group": "navigation@1"
+        },
+        {
+          "command": "copyChangedFiles.refresh",
+          "when": "view == copyChangedFiles.commits",
+          "group": "navigation@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "copyChangedFiles.exportCommit",
+          "when": "view == copyChangedFiles.commits && viewItem == commit",
+          "group": "inline@1"
+        },
+        {
+          "command": "copyChangedFiles.selectForRange",
+          "when": "view == copyChangedFiles.commits && viewItem == commit",
+          "group": "inline@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "copyChangedFiles.exportCommit",
+          "when": "false"
+        },
+        {
+          "command": "copyChangedFiles.selectForRange",
+          "when": "false"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.80.0",
+    "typescript": "^5.0.0"
+  }
+}
