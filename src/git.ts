@@ -6,13 +6,25 @@ export interface CommitInfo {
   hash: string;
   shortHash: string;
   author: string;
-  date: string;      // ISO-ish
+  date: string;    // ISO-8601
   subject: string;
 }
 
+export type FileStatus = 'A' | 'M' | 'D' | 'T' | 'R' | 'C' | 'U';
+
+export interface ChangedFile {
+  relPath: string;      // repo-relative, POSIX separators
+  status: FileStatus;   // status at the commit that touched it
+  oldPath?: string;     // for renames/copies
+  staged?: string;      // raw status char, for display
+}
+
+/**
+ * Run a git command in the given cwd and return stdout as a string.
+ */
 export function runGit(args: string[], cwd: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    cp.execFile('git', args, { cwd, maxBuffer: 1024 * 1024 * 100 }, (err, stdout) => {
+    cp.execFile('git', args, { cwd, maxBuffer: 1024 * 1024 * 100 }, (err: Error | null, stdout : string) => {
       if (err) {
         reject(err);
       } else {
@@ -22,17 +34,36 @@ export function runGit(args: string[], cwd: string): Promise<string> {
   });
 }
 
+/**
+ * Run a git command and return stdout as a Buffer (used for blob content).
+ */
+function runGitBuffer(args: string[], cwd: string): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    cp.execFile(
+      'git',
+      args,
+      { cwd, maxBuffer: 1024 * 1024 * 500, encoding: 'buffer' },
+      (err: Error | null, stdout: Buffer) => {
+        if (err) {
+          reject(err);
+        } else {
+          resolve(stdout as Buffer);
+        }
+      }
+    );
+  });
+}
+
 export async function getRepoRoot(cwd: string): Promise<string> {
   return (await runGit(['rev-parse', '--show-toplevel'], cwd)).trim();
 }
 
 /**
- * Parse output of `git log --pretty=...` with our delimiter scheme.
- * Format: hash<US>short<US>author<US>date<US>subject<RS>
+ * List recent commits reachable from HEAD. Newest first.
  */
 export async function listRecentCommits(
   repoRoot: string,
-  count = 100
+  count = 200
 ): Promise<CommitInfo[]> {
   const US = '\x1f';
   const RS = '\x1e';
@@ -70,90 +101,147 @@ export async function listRecentCommits(
 }
 
 /**
- * Files changed between two revs (inclusive of "toRev" content).
- * For a single commit, use `<hash>~1` and `<hash>`.
+ * Given a commit hash, return the hash of its first parent.
+ * Throws for root commits (no parent).
  */
-export async function getChangedFiles(
+export async function firstParent(repoRoot: string, hash: string): Promise<string> {
+  return (await runGit(['rev-parse', `${hash}^`], repoRoot)).trim();
+}
+
+/**
+ * The empty tree object id, used to diff a root commit against "nothing".
+ */
+export async function emptyTree(repoRoot: string): Promise<string> {
+  return (await runGit(['hash-object', '-t', 'tree', '/dev/null'], repoRoot)).trim();
+}
+
+/**
+ * True if `maybeAncestor` is an ancestor of (or equal to) `descendant`.
+ */
+export function isAncestor(
+  repoRoot: string,
+  maybeAncestor: string,
+  descendant: string
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    cp.execFile(
+      'git',
+      ['merge-base', '--is-ancestor', maybeAncestor, descendant],
+      { cwd: repoRoot },
+      (err: Error | null) => resolve(!err)
+    );
+  });
+}
+
+function parseStatusChar(raw: string): FileStatus {
+  const c = raw[0]?.toUpperCase() ?? 'M';
+  if (c === 'A' || c === 'M' || c === 'D' || c === 'T' || c === 'R' || c === 'C' || c === 'U') {
+    return c as FileStatus;
+  }
+  return 'M';
+}
+
+/**
+ * Files changed between two revs (inclusive of `toRev` content).
+ * Renames are followed (`-M`), so a `R` entry has both `oldPath` and `relPath`.
+ */
+export async function diffNameStatus(
   repoRoot: string,
   fromRev: string,
   toRev: string
-): Promise<{ addedModified: string[]; deleted: string[] }> {
+): Promise<{ files: ChangedFile[]; deleted: ChangedFile[] }> {
   const out = await runGit(
-    ['diff', '--name-status', '--no-renames', fromRev, toRev],
+    ['diff', '--name-status', '-M', '--no-ext-diff', fromRev, toRev],
     repoRoot
   );
-  const addedModified: string[] = [];
-  const deleted: string[] = [];
+  const files: ChangedFile[] = [];
+  const deleted: ChangedFile[] = [];
+
   for (const line of out.split(/\r?\n/)) {
     if (!line.trim()) {
       continue;
     }
     const parts = line.split('\t');
-    const status = parts[0];
-    const file = parts[parts.length - 1];
-    if (status.startsWith('D')) {
-      deleted.push(file);
+    const raw = parts[0];
+    const status = parseStatusChar(raw);
+
+    if ((status === 'R' || status === 'C') && parts.length >= 3) {
+      const oldPath = parts[1];
+      const newPath = parts[2];
+      files.push({ relPath: newPath, status, oldPath, staged: raw });
+      continue;
+    }
+
+    const relPath = parts[parts.length - 1];
+    if (status === 'D') {
+      deleted.push({ relPath, status, staged: raw });
     } else {
-      addedModified.push(file);
+      files.push({ relPath, status, staged: raw });
     }
   }
-  return { addedModified, deleted };
+  return { files, deleted };
 }
 
 /**
- * Files changed by a single commit (diff against its first parent).
- * Root commits: diff against empty tree.
+ * Files changed by a single commit vs its first parent.
+ * Root commits are diffed against the empty tree.
  */
-export async function getChangedFilesForCommit(
+export async function diffForCommit(
   repoRoot: string,
   hash: string
-): Promise<{ addedModified: string[]; deleted: string[] }> {
-  let parent: string | null = null;
+): Promise<{ files: ChangedFile[]; deleted: ChangedFile[] }> {
+  let parent: string;
   try {
-    parent = (await runGit(['rev-parse', `${hash}^`], repoRoot)).trim();
+    parent = await firstParent(repoRoot, hash);
   } catch {
-    parent = null;
+    parent = await emptyTree(repoRoot);
   }
-  if (parent) {
-    return getChangedFiles(repoRoot, parent, hash);
-  }
-  // Root commit: use empty tree
-  const emptyTree = (
-    await runGit(['hash-object', '-t', 'tree', '/dev/null'], repoRoot)
-  ).trim();
-  return getChangedFiles(repoRoot, emptyTree, hash);
+  return diffNameStatus(repoRoot, parent, hash);
 }
 
 /**
- * Copy files preserving relative paths. Returns list of failures.
+ * Write the blob of `relPath` as it exists at `rev` to `dstRoot/relPath`.
+ * Creates intermediate directories. Throws if the blob doesn't exist
+ * (e.g. path was deleted at that rev) — callers should exclude deletions first.
  */
-export async function copyFilesPreservingPath(
-  srcRoot: string,
-  dstRoot: string,
-  relPaths: string[],
-  onProgress?: (done: number, total: number, current: string) => void
-): Promise<{ copied: number; skipped: number; failed: { rel: string; error: string }[] }> {
-  let copied = 0;
-  let skipped = 0;
-  const failed: { rel: string; error: string }[] = [];
+export async function writeBlobAtRev(
+  repoRoot: string,
+  rev: string,
+  relPath: string,
+  dstRoot: string
+): Promise<void> {
+  const buf = await runGitBuffer(['show', `${rev}:${relPath}`], repoRoot);
+  const dst = path.join(dstRoot, relPath);
+  await fs.promises.mkdir(path.dirname(dst), { recursive: true });
+  await fs.promises.writeFile(dst, buf);
+}
 
-  for (let i = 0; i < relPaths.length; i++) {
-    const rel = relPaths[i];
-    onProgress?.(i, relPaths.length, rel);
-    const src = path.join(srcRoot, rel);
-    const dst = path.join(dstRoot, rel);
-    try {
-      if (!fs.existsSync(src) || !fs.statSync(src).isFile()) {
-        skipped++;
-        continue;
-      }
-      await fs.promises.mkdir(path.dirname(dst), { recursive: true });
-      await fs.promises.copyFile(src, dst);
-      copied++;
-    } catch (err: any) {
-      failed.push({ rel, error: err?.message ?? String(err) });
-    }
+/**
+ * Check that `relPath` exists as a blob at `rev`.
+ * Uses `git cat-file -e <rev>:<path>` which exits 0 only if the object exists.
+ */
+export function blobExistsAtRev(
+  repoRoot: string,
+  rev: string,
+  relPath: string
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    cp.execFile(
+      'git',
+      ['cat-file', '-e', `${rev}:${relPath}`],
+      { cwd: repoRoot },
+      (err: Error | null) => resolve(!err)
+    );
+  });
+}
+
+export async function resolveCommitSubject(
+  repoRoot: string,
+  hash: string
+): Promise<string> {
+  try {
+    return (await runGit(['log', '-1', '--pretty=%s', hash], repoRoot)).trim();
+  } catch {
+    return hash.slice(0, 8);
   }
-  onProgress?.(relPaths.length, relPaths.length, '');
-  return { copied, skipped, failed };
 }

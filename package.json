@@ -1,14 +1,17 @@
 {
   "name": "git-extract",
   "displayName": "Git Extract",
-  "description": "Browse recent commits in the sidebar and export changed files to a folder, preserving relative paths",
-  "version": "0.1.0",
+  "description": "Multi-select commits in the sidebar and export their changed files (content at the newest selected commit) to a folder, preserving relative paths",
+  "version": "1.0.0",
   "engines": {
     "vscode": "^1.80.0"
   },
-  "categories": ["Other"],
+  "categories": [
+    "Other"
+  ],
   "activationEvents": [
-    "onView:copyChangedFiles.commits"
+    "onView:copyChangedFiles.commits",
+    "onView:copyChangedFiles.changedFiles"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -26,6 +29,10 @@
         {
           "id": "copyChangedFiles.commits",
           "name": "Recent Commits"
+        },
+        {
+          "id": "copyChangedFiles.changedFiles",
+          "name": "Changed Files"
         }
       ]
     },
@@ -36,8 +43,13 @@
         "icon": "$(refresh)"
       },
       {
+        "command": "copyChangedFiles.refreshChangedFiles",
+        "title": "Refresh",
+        "icon": "$(refresh)"
+      },
+      {
         "command": "copyChangedFiles.exportSelection",
-        "title": "Export Selected",
+        "title": "Export Selected Commits",
         "icon": "$(cloud-download)"
       },
       {
@@ -46,14 +58,19 @@
         "icon": "$(cloud-download)"
       },
       {
-        "command": "copyChangedFiles.selectForRange",
-        "title": "Select as Range Endpoint",
-        "icon": "$(pin)"
+        "command": "copyChangedFiles.exportChangedFiles",
+        "title": "Export All Changed Files",
+        "icon": "$(cloud-download)"
       },
       {
-        "command": "copyChangedFiles.clearSelection",
-        "title": "Clear Range Selection",
-        "icon": "$(clear-all)"
+        "command": "copyChangedFiles.exportSingleFile",
+        "title": "Export This File",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "copyChangedFiles.revealFile",
+        "title": "Open File",
+        "icon": "$(go-to-file)"
       },
       {
         "command": "copyChangedFiles.copyFromCommitRange",
@@ -64,12 +81,22 @@
       "view/title": [
         {
           "command": "copyChangedFiles.exportSelection",
-          "when": "view == copyChangedFiles.commits",
+          "when": "view == copyChangedFiles.commits && copyChangedFiles.selectionCount > 0",
           "group": "navigation@1"
         },
         {
           "command": "copyChangedFiles.refresh",
           "when": "view == copyChangedFiles.commits",
+          "group": "navigation@2"
+        },
+        {
+          "command": "copyChangedFiles.exportChangedFiles",
+          "when": "view == copyChangedFiles.changedFiles",
+          "group": "navigation@1"
+        },
+        {
+          "command": "copyChangedFiles.refreshChangedFiles",
+          "when": "view == copyChangedFiles.changedFiles",
           "group": "navigation@2"
         }
       ],
@@ -80,9 +107,19 @@
           "group": "inline@1"
         },
         {
-          "command": "copyChangedFiles.selectForRange",
-          "when": "view == copyChangedFiles.commits && viewItem == commit",
+          "command": "copyChangedFiles.exportSingleFile",
+          "when": "view == copyChangedFiles.changedFiles && viewItem == changedFile",
+          "group": "inline@1"
+        },
+        {
+          "command": "copyChangedFiles.revealFile",
+          "when": "view == copyChangedFiles.changedFiles && viewItem == changedFile",
           "group": "inline@2"
+        },
+        {
+          "command": "copyChangedFiles.exportChangedFiles",
+          "when": "view == copyChangedFiles.changedFiles && viewItem == changedFolder",
+          "group": "inline@1"
         }
       ],
       "commandPalette": [
@@ -91,7 +128,19 @@
           "when": "false"
         },
         {
-          "command": "copyChangedFiles.selectForRange",
+          "command": "copyChangedFiles.exportSelection",
+          "when": "false"
+        },
+        {
+          "command": "copyChangedFiles.exportSingleFile",
+          "when": "false"
+        },
+        {
+          "command": "copyChangedFiles.revealFile",
+          "when": "false"
+        },
+        {
+          "command": "copyChangedFiles.exportChangedFiles",
           "when": "false"
         }
       ]
@@ -103,7 +152,7 @@
     "watch": "tsc -watch -p ./"
   },
   "devDependencies": {
-    "@types/node": "^20.0.0",
+    "@types/node": "^20.19.43",
     "@types/vscode": "^1.80.0",
     "typescript": "^5.0.0"
   }

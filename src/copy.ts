@@ -1,21 +1,10 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import {
-  copyFilesPreservingPath,
-  getChangedFiles,
-  getChangedFilesForCommit,
-  getRepoRoot
+  getRepoRoot,
+  writeBlobAtRev
 } from './git';
-
-export async function pickDestinationFolder(): Promise<string | undefined> {
-  const picked = await vscode.window.showOpenDialog({
-    canSelectFiles: false,
-    canSelectFolders: true,
-    canSelectMany: false,
-    openLabel: 'Export to this folder'
-  });
-  return picked?.[0]?.fsPath;
-}
+import type { ChangedFilesSnapshot } from './changedFilesProvider';
 
 export async function requireRepoRoot(): Promise<string | undefined> {
   const folder = vscode.workspace.workspaceFolders?.[0];
@@ -31,16 +20,36 @@ export async function requireRepoRoot(): Promise<string | undefined> {
   }
 }
 
-async function exportFiles(
-  repoRoot: string,
+async function pickDestinationFolder(): Promise<string | undefined> {
+  const picked = await vscode.window.showOpenDialog({
+    canSelectFiles: false,
+    canSelectFolders: true,
+    canSelectMany: false,
+    openLabel: 'Export to this folder'
+  });
+  return picked?.[0]?.fsPath;
+}
+
+/**
+ * Write each file in `relPaths` at its content in commit `rev` to `dstRoot`,
+ * preserving the repo-relative path.
+ */
+export async function exportAtRev(
   label: string,
-  files: string[],
-  deleted: string[]
+  rev: string,
+  relPaths: string[],
+  deletedCount: number
 ): Promise<void> {
-  if (files.length === 0) {
+  if (relPaths.length === 0) {
     vscode.window.showInformationMessage(
-      `No added/modified files for ${label}.`
+      `No files to export for ${label}` +
+        (deletedCount ? ` (${deletedCount} deleted file(s) skipped).` : '.')
     );
+    return;
+  }
+
+  const repoRoot = await requireRepoRoot();
+  if (!repoRoot) {
     return;
   }
 
@@ -49,93 +58,69 @@ async function exportFiles(
     return;
   }
 
-  let result:
-    | { copied: number; skipped: number; failed: { rel: string; error: string }[] }
-    | undefined;
+  let copied = 0;
+  const failed: { rel: string; error: string }[] = [];
 
   await vscode.window.withProgress(
     {
       location: vscode.ProgressLocation.Notification,
-      title: `Exporting ${files.length} file(s) — ${label}`,
+      title: `Exporting ${relPaths.length} file(s) — ${label}`,
       cancellable: false
     },
     async (progress) => {
-      result = await copyFilesPreservingPath(
-        repoRoot,
-        dstRoot,
-        files,
-        (done, total, current) => {
-          progress.report({
-            message: current ? `${done + 1}/${total}: ${current}` : '',
-            increment: total ? (1 / total) * 100 : 0
-          });
+      const total = relPaths.length;
+      for (let i = 0; i < total; i++) {
+        const rel = relPaths[i];
+        progress.report({
+          message: `${i + 1}/${total}: ${rel}`,
+          increment: (1 / total) * 100
+        });
+        try {
+          await writeBlobAtRev(repoRoot, rev, rel, dstRoot);
+          copied++;
+        } catch (err: any) {
+          failed.push({ rel, error: err?.message ?? String(err) });
         }
-      );
+      }
     }
   );
 
-  const r = result!;
   const lines = [
-    `Exported ${r.copied} file(s) to:`,
+    `Exported ${copied} file(s) at ${rev.slice(0, 8)} to:`,
     dstRoot,
-    deleted.length ? `Skipped ${deleted.length} deleted file(s).` : '',
-    r.skipped ? `Skipped ${r.skipped} file(s) not on disk.` : '',
-    r.failed.length ? `Failed: ${r.failed.length}` : ''
+    deletedCount ? `Skipped ${deletedCount} file(s) deleted at that commit.` : '',
+    failed.length ? `Failed: ${failed.length}` : ''
   ].filter(Boolean);
 
-  if (r.failed.length) {
+  if (failed.length) {
     vscode.window.showWarningMessage(lines.join('\n'));
-    console.warn('[copy-changed-files] failures:', r.failed);
+    console.warn('[copy-changed-files] failures:', failed);
   } else {
     vscode.window.showInformationMessage(lines.join('\n'));
   }
 }
 
-export async function exportSingleCommit(hash: string, label?: string): Promise<void> {
-  const repoRoot = await requireRepoRoot();
-  if (!repoRoot) {
-    return;
-  }
-  let changed;
-  try {
-    changed = await getChangedFilesForCommit(repoRoot, hash);
-  } catch (e: any) {
-    vscode.window.showErrorMessage(`git diff failed: ${e?.message ?? e}`);
-    return;
-  }
-  await exportFiles(
-    repoRoot,
-    label ?? `commit ${hash.slice(0, 8)}`,
-    changed.addedModified,
-    changed.deleted
+export async function exportSnapshot(snapshot: ChangedFilesSnapshot): Promise<void> {
+  await exportAtRev(
+    snapshot.title,
+    snapshot.contentRev,
+    snapshot.files.map((f) => f.relPath),
+    snapshot.deleted.length
   );
 }
 
-export async function exportRange(
-  newerHash: string,
-  olderHash: string,
-  label?: string
+export async function exportFilesByPath(
+  rev: string,
+  relPaths: string[],
+  label: string
 ): Promise<void> {
-  const repoRoot = await requireRepoRoot();
-  if (!repoRoot) {
-    return;
-  }
-  // Diff older..newer => files changed across the range
-  let changed;
-  try {
-    changed = await getChangedFiles(repoRoot, olderHash, newerHash);
-  } catch (e: any) {
-    vscode.window.showErrorMessage(`git diff failed: ${e?.message ?? e}`);
-    return;
-  }
-  await exportFiles(
-    repoRoot,
-    label ?? `${olderHash.slice(0, 8)}..${newerHash.slice(0, 8)}`,
-    changed.addedModified,
-    changed.deleted
-  );
+  await exportAtRev(label, rev, relPaths, 0);
 }
 
+/**
+ * Ad-hoc range export via text prompt. Interprets `from..to` as
+ * "content at `to`, for files changed between `from` and `to`".
+ */
 export async function promptRangeExport(): Promise<void> {
   const repoRoot = await requireRepoRoot();
   if (!repoRoot) {
@@ -155,5 +140,18 @@ export async function promptRangeExport(): Promise<void> {
     vscode.window.showErrorMessage('Invalid commit range.');
     return;
   }
-  await exportRange(to, from, range);
+
+  const { runGit } = await import('./git');
+  const out = await runGit(
+    ['diff', '--name-only', '-M', '--diff-filter=d', from, to],
+    repoRoot
+  );
+  const files = out
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  await exportAtRev(`range ${range}`, to.trim(), files, 0);
 }
+
+// Keep a reference so `path` import isn't flagged as unused by future edits.
+void path;
