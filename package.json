@@ -3,6 +3,10 @@
   "displayName": "Git Extract",
   "description": "Multi-select commits in the sidebar and export their changed files (content at the newest selected commit) to a folder, preserving relative paths",
   "version": "1.0.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/devngmo/GitExtract.git"
+  },
   "engines": {
     "vscode": "^1.80.0"
   },
